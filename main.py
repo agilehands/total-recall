@@ -19,6 +19,10 @@ from pubsub.server import PubSubServer
 from agents.orchestrator_agent import OrchestratorAgent
 from agents.contacts_agent import ContactsAgent
 from agents.ingestion_agent import IngestionAgent
+from agents.people_agent import PeopleAgent
+from agents.org_agent import OrgKnowledgeAgent
+from agents.project_agent import ProjectAgent
+from agents.nlp_router import NLPRouter
 
 
 class OrchestratorCLI:
@@ -30,6 +34,7 @@ class OrchestratorCLI:
         self.agents = {}
         self.running = False
         self.claude_client = get_claude_client()
+        self.nlp_router = NLPRouter()
 
     async def initialize(self):
         """Initialize database and Pub/Sub server"""
@@ -60,6 +65,18 @@ class OrchestratorCLI:
                 )
             elif agent_type == "ingestion":
                 agent = IngestionAgent(
+                    agent_name, agent_type, subscribed_events, self.db, f"ws://{PUBSUB_HOST}:{PUBSUB_PORT}"
+                )
+            elif agent_type == "people":
+                agent = PeopleAgent(
+                    agent_name, agent_type, subscribed_events, self.db, f"ws://{PUBSUB_HOST}:{PUBSUB_PORT}"
+                )
+            elif agent_type == "org":
+                agent = OrgKnowledgeAgent(
+                    agent_name, agent_type, subscribed_events, self.db, f"ws://{PUBSUB_HOST}:{PUBSUB_PORT}"
+                )
+            elif agent_type == "project":
+                agent = ProjectAgent(
                     agent_name, agent_type, subscribed_events, self.db, f"ws://{PUBSUB_HOST}:{PUBSUB_PORT}"
                 )
             else:
@@ -205,81 +222,145 @@ Or just chat naturally! Examples:
         """)
 
     async def _parse_natural_language(self, text: str):
-        """Parse natural language input using Claude and execute appropriate action"""
+        """Parse natural language using NLPRouter and execute appropriate action"""
         try:
-            # Use Claude to understand intent and extract entities
-            response = self.claude_client.messages.create(
-                model="claude-haiku-4-5-20251001",
-                max_tokens=512,
-                system="""You are a CLI command parser. Parse the user's natural language input and extract structured data.
+            # Use NLPRouter to understand intent
+            routing = await self.nlp_router.route(text)
 
-RULES:
-1. Return ONLY valid JSON (no markdown, no code blocks, no explanation)
-2. Extract ALL available information
-3. For contact creation, include: name, email, github, jira_id, role, project, any other details
+            intent = routing.get("intent")
+            entities = routing.get("entities", {})
+            confidence = routing.get("confidence")
 
-Return format for contact creation:
-{"action": "create_contact", "name": "string", "email": "string or null", "github": "string or null", "jira_id": "string or null", "role": "string or null", "project": "string or null", "other_details": "string or null"}
+            # For low confidence, ask user to clarify
+            if confidence == "low":
+                print(f"❌ Couldn't understand that clearly. Type 'help' for available commands.")
+                return
 
-Return format for queries:
-{"action": "show", "target": "contacts"}
+            # For medium confidence, ask user to confirm
+            if confidence == "medium":
+                if not await self.nlp_router.confirm_with_user(routing):
+                    print("✗ Cancelled.")
+                    return
 
-For unknown:
-{"action": "unknown"}
-
-Examples:
-Input: "create new contact Sujeet, product manager for beauty cx, email: sujeet@example.com"
-Output: {"action": "create_contact", "name": "Sujeet", "email": "sujeet@example.com", "role": "product manager", "project": "beauty cx"}
-
-Input: "show all contacts"
-Output: {"action": "show", "target": "contacts"}""",
-                messages=[{"role": "user", "content": text}]
-            )
-
-            # Parse Claude's response
-            response_text = response.content[0].text.strip()
-
-            # Clean up response - remove markdown code blocks if present
-            if response_text.startswith("```"):
-                response_text = response_text.split("```")[1]
-                if response_text.startswith("json"):
-                    response_text = response_text[4:]
-                response_text = response_text.strip()
-
-            # Try to extract JSON from response
-            if response_text.startswith("{"):
-                parsed = json.loads(response_text)
+            # Route to appropriate handler based on intent
+            if intent == "create_contact":
+                await self._create_contact_from_nl(entities)
+            elif intent == "update_contact":
+                print("✓ Update contact (TODO: implement)")
+            elif intent == "add_performance_note":
+                await self._add_performance_note(entities)
+            elif intent == "store_org_knowledge":
+                await self._store_org_knowledge(entities)
+            elif intent == "create_project":
+                await self._create_project_from_nl(entities)
+            elif intent == "update_project":
+                print("✓ Update project (TODO: implement)")
+            elif intent == "query":
+                await self._handle_query(entities)
             else:
-                # Try to find JSON in the response
-                start = response_text.find("{")
-                end = response_text.rfind("}") + 1
-                if start >= 0 and end > start:
-                    parsed = json.loads(response_text[start:end])
-                else:
-                    print(f"DEBUG: Couldn't parse response: {response_text}")
-                    parsed = {"action": "unknown", "reason": "Could not parse response"}
+                print(f"❌ Couldn't understand: {intent}. Type 'help' for available commands.")
 
-            # Route to appropriate handler
-            action = parsed.get("action", "unknown")
-
-            if action == "create_contact":
-                # Convert to contact creation
-                await self._create_contact_from_nl(parsed)
-            elif action == "show":
-                # Convert to show command
-                target = parsed.get("target", "contacts")
-                await self.cmd_show([target])
-            else:
-                print(f"❌ Couldn't understand that. Type 'help' for available commands.")
-
-        except json.JSONDecodeError as e:
-            print(f"❌ Error parsing command: {e}")
         except Exception as e:
             print(f"❌ Error: {e}")
 
-    async def _create_contact_from_nl(self, parsed: dict):
-        """Create contact from natural language parsed data"""
-        name = parsed.get("name")
+    async def _add_performance_note(self, entities: dict):
+        """Add performance note from NL parsed data"""
+        person_name = entities.get("person_name")
+        note_text = entities.get("note_text")
+
+        if not person_name or not note_text:
+            print("❌ Need both person name and note")
+            return
+
+        task_id = str(uuid.uuid4())
+        await self.db.create_task(task_id, None, "people", {
+            "action": "add_note",
+            "person_name": person_name,
+            "note_text": note_text
+        })
+
+        await self.pubsub_server.broadcast("task_assigned", {
+            "task_id": task_id,
+            "agent_type": "people"
+        })
+
+        print(f"✓ Performance note task created for {person_name}")
+
+    async def _store_org_knowledge(self, entities: dict):
+        """Store org knowledge from NL parsed data"""
+        title = entities.get("title")
+        content = entities.get("content")
+        category = entities.get("category", "procedure")
+
+        if not title or not content:
+            print("❌ Need both title and content")
+            return
+
+        task_id = str(uuid.uuid4())
+        await self.db.create_task(task_id, None, "org", {
+            "action": "store",
+            "title": title,
+            "content": content,
+            "category": category
+        })
+
+        await self.pubsub_server.broadcast("task_assigned", {
+            "task_id": task_id,
+            "agent_type": "org"
+        })
+
+        print(f"✓ Org knowledge storage task created: {title}")
+
+    async def _create_project_from_nl(self, entities: dict):
+        """Create project from NL parsed data"""
+        name = entities.get("name")
+        description = entities.get("description", "")
+        status = entities.get("status", "idea")
+
+        if not name:
+            print("❌ Need a project name")
+            return
+
+        task_id = str(uuid.uuid4())
+        await self.db.create_task(task_id, None, "project", {
+            "action": "create",
+            "name": name,
+            "description": description,
+            "status": status
+        })
+
+        await self.pubsub_server.broadcast("task_assigned", {
+            "task_id": task_id,
+            "agent_type": "project"
+        })
+
+        print(f"✓ Project creation task created: {name}")
+
+    async def _handle_query(self, entities: dict):
+        """Handle query intent"""
+        query_type = entities.get("query_type")
+        search_terms = entities.get("search_terms")
+
+        if query_type == "specific_question":
+            # Search org knowledge
+            task_id = str(uuid.uuid4())
+            await self.db.create_task(task_id, None, "org", {
+                "action": "retrieve",
+                "query": search_terms
+            })
+
+            await self.pubsub_server.broadcast("task_assigned", {
+                "task_id": task_id,
+                "agent_type": "org"
+            })
+
+            print(f"✓ Query task created: {search_terms}")
+        else:
+            print("✓ Query (TODO: implement full search)")
+
+    async def _create_contact_from_nl(self, entities: dict):
+        """Create contact from NL parsed data"""
+        name = entities.get("name")
         if not name:
             print("❌ Need at least a name. Example: 'create contact John email:john@example.com'")
             return
@@ -287,19 +368,9 @@ Output: {"action": "show", "target": "contacts"}""",
         payload = {"name": name}
 
         # Add optional fields if provided
-        if parsed.get("email"):
-            payload["email"] = parsed["email"]
-        if parsed.get("github"):
-            payload["github"] = parsed["github"]
-        if parsed.get("jira_id"):
-            payload["jira_id"] = parsed["jira_id"]
-        if parsed.get("role"):
-            payload["notes"] = f"Role: {parsed['role']}"
-        if parsed.get("project"):
-            if "notes" in payload:
-                payload["notes"] += f" | Project: {parsed['project']}"
-            else:
-                payload["notes"] = f"Project: {parsed['project']}"
+        for key in ["email", "github", "jira_id", "role", "project", "company"]:
+            if key in entities and entities[key]:
+                payload[key] = entities[key]
 
         # Create task for contacts agent
         task_id = str(uuid.uuid4())
