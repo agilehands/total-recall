@@ -145,15 +145,27 @@ class OrchestratorCLI:
         # Check for explicit commands first
         if cmd == "help":
             self.print_help()
-        elif cmd == "create" and len(parts) > 1:
-            await self.cmd_create(parts[1:])
-        elif cmd == "show" and len(parts) > 1:
-            await self.cmd_show(parts[1:])
         elif cmd == "list":
             await self.cmd_list(parts[1:] if len(parts) > 1 else [])
         elif cmd == "exit" or cmd == "quit":
             self.running = False
             print("Shutting down...")
+        # For "create" and "show", check if it's strict syntax or natural language
+        elif cmd == "create" and len(parts) > 1:
+            # Check if it's strict syntax (contact <name> email:...) or natural language
+            if parts[1] == "contact" and len(parts) >= 3 and (not parts[2].startswith("new")):
+                # Strict syntax: create contact <name> ...
+                await self.cmd_create(parts[1:])
+            else:
+                # Natural language: "create new contact ...", "create contact John, ..."
+                await self._parse_natural_language(command)
+        elif cmd == "show" and len(parts) > 1:
+            # Check if it's strict syntax (show contacts/tasks/agents/audit)
+            if parts[1] in ["contacts", "tasks", "agents", "audit", "audit log"]:
+                await self.cmd_show(parts[1:])
+            else:
+                # Natural language
+                await self._parse_natural_language(command)
         else:
             # Try natural language parsing with Claude
             await self._parse_natural_language(command)
@@ -199,24 +211,40 @@ Or just chat naturally! Examples:
             response = self.claude_client.messages.create(
                 model="claude-haiku-4-5-20251001",
                 max_tokens=512,
-                system="""You are a CLI command parser. Parse the user's natural language input and
-convert it to a structured command. Return ONLY valid JSON (no markdown, no explanation).
+                system="""You are a CLI command parser. Parse the user's natural language input and extract structured data.
 
-For contact creation, return:
-{"action": "create_contact", "name": "...", "email": "...", "github": "...", "jira_id": "..."}
+RULES:
+1. Return ONLY valid JSON (no markdown, no code blocks, no explanation)
+2. Extract ALL available information
+3. For contact creation, include: name, email, github, jira_id, role, project, any other details
 
-For queries, return:
-{"action": "show", "target": "contacts|tasks|agents|audit"}
+Return format for contact creation:
+{"action": "create_contact", "name": "string", "email": "string or null", "github": "string or null", "jira_id": "string or null", "role": "string or null", "project": "string or null", "other_details": "string or null"}
 
-For unknown intent:
-{"action": "unknown", "reason": "..."}
+Return format for queries:
+{"action": "show", "target": "contacts"}
 
-Only return valid JSON.""",
+For unknown:
+{"action": "unknown"}
+
+Examples:
+Input: "create new contact Sujeet, product manager for beauty cx, email: sujeet@example.com"
+Output: {"action": "create_contact", "name": "Sujeet", "email": "sujeet@example.com", "role": "product manager", "project": "beauty cx"}
+
+Input: "show all contacts"
+Output: {"action": "show", "target": "contacts"}""",
                 messages=[{"role": "user", "content": text}]
             )
 
             # Parse Claude's response
             response_text = response.content[0].text.strip()
+
+            # Clean up response - remove markdown code blocks if present
+            if response_text.startswith("```"):
+                response_text = response_text.split("```")[1]
+                if response_text.startswith("json"):
+                    response_text = response_text[4:]
+                response_text = response_text.strip()
 
             # Try to extract JSON from response
             if response_text.startswith("{"):
@@ -228,6 +256,7 @@ Only return valid JSON.""",
                 if start >= 0 and end > start:
                     parsed = json.loads(response_text[start:end])
                 else:
+                    print(f"DEBUG: Couldn't parse response: {response_text}")
                     parsed = {"action": "unknown", "reason": "Could not parse response"}
 
             # Route to appropriate handler
