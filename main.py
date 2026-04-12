@@ -230,11 +230,23 @@ Or just chat naturally! Examples:
             intent = routing.get("intent")
             entities = routing.get("entities", {})
             confidence = routing.get("confidence")
+            missing_mandatory = routing.get("missing_mandatory", [])
 
             # For low confidence, ask user to clarify
             if confidence == "low":
                 print(f"❌ Couldn't understand that clearly. Type 'help' for available commands.")
                 return
+
+            # For missing mandatory fields, ask user to provide them
+            if missing_mandatory:
+                print(f"\n⚠️  Missing required information:")
+                for field in missing_mandatory:
+                    value = input(f"   {field}: ").strip()
+                    if value:
+                        entities[field] = value
+                    else:
+                        print(f"❌ {field} is required. Cancelled.")
+                        return
 
             # For medium confidence, ask user to confirm
             if confidence == "medium":

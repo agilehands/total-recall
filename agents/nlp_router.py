@@ -65,9 +65,17 @@ For queries:
   - search_terms: what are they looking for?
 
 CONFIDENCE LEVELS:
-- high: Clear intent, all entities present, unambiguous
-- medium: Intent somewhat clear, some entities missing or ambiguous
-- low: Intent unclear, entities mostly missing or very ambiguous
+- high: Clear intent, ALL MANDATORY entities present, unambiguous
+- medium: Intent clear but SOME MANDATORY entities missing, needs user confirmation
+- low: Intent unclear or MOST entities missing, cannot proceed
+
+MANDATORY FIELDS BY INTENT:
+- create_contact: name (REQUIRED), email (REQUIRED). Optional: github, jira_id, role, project, company
+- add_performance_note: person_name (REQUIRED), note_text (REQUIRED)
+- store_org_knowledge: title (REQUIRED), content (REQUIRED)
+- create_project: name (REQUIRED). Optional: description, status
+- update_contact: contact_id or name (REQUIRED), at least one field to update (REQUIRED)
+- update_project: project_id or name (REQUIRED), at least one field to update (REQUIRED)
 
 Return ONLY valid JSON. No markdown. No explanation.
 
@@ -81,7 +89,14 @@ Output: {"intent": "add_performance_note", "entities": {"person_name": "John", "
 
 Example 3:
 Input: "How do I access Workday?"
-Output: {"intent": "query", "entities": {"query_type": "specific_question", "search_terms": "access Workday"}, "confidence": "high"}"""
+Output: {"intent": "query", "entities": {"query_type": "specific_question", "search_terms": "access Workday"}, "confidence": "high"}
+
+Example 4 (Missing mandatory field):
+Input: "I met Haein today, she is Commercial manager"
+Output: {"intent": "create_contact", "entities": {"name": "Haein", "role": "Commercial manager"}, "confidence": "medium", "missing_mandatory": ["email"]}
+
+IMPORTANT: For create_contact, if EMAIL is missing, set confidence to "medium" and include "missing_mandatory": ["email"]
+           The CLI will ask the user for the missing mandatory field."""
 
     def __init__(self):
         self.claude_client = get_claude_client()
@@ -121,6 +136,7 @@ Output: {"intent": "query", "entities": {"query_type": "specific_question", "sea
                 "intent": parsed.get("intent", "unknown"),
                 "entities": parsed.get("entities", {}),
                 "confidence": parsed.get("confidence", "low"),
+                "missing_mandatory": parsed.get("missing_mandatory", []),
                 "raw_response": response_text
             }
 
@@ -129,6 +145,7 @@ Output: {"intent": "query", "entities": {"query_type": "specific_question", "sea
                 "intent": "unknown",
                 "entities": {},
                 "confidence": "low",
+                "missing_mandatory": [],
                 "error": f"Failed to parse: {e}",
                 "raw_response": response_text
             }
@@ -137,6 +154,7 @@ Output: {"intent": "query", "entities": {"query_type": "specific_question", "sea
                 "intent": "unknown",
                 "entities": {},
                 "confidence": "low",
+                "missing_mandatory": [],
                 "error": str(e)
             }
 
