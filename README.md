@@ -2,41 +2,36 @@
 
 An event-driven AI operating system that manages agents across multiple knowledge domains.
 
-## Architecture
+## Quick Links
 
-- **Four Knowledge Domains**: People/Performance, Contacts, Org Knowledge, Projects
-- **Always-on Orchestrator**: Monitors inputs, routes tasks, manages agent lifecycle
-- **WebSocket Pub/Sub Server**: Local event bus for instant agent wake-ups
-- **SQLite Database**: Persistent storage with flexible abstraction layer
-- **Claude API Integration**: LLM-powered entity extraction and categorization
+📖 **[Quick Start Guide](docs/QUICKSTART.md)** — Get running in 5 minutes  
+📚 **[Phase 1 Summary](docs/PHASE_1_SUMMARY.md)** — Complete architecture & implementation  
 
-## Phase 1 Implementation
+## Overview
 
-- Event-driven architecture (no polling)
-- Database abstraction layer (swap SQLite for Redis/Postgres later)
-- Base agent class pattern
-- Contacts agent fully working end-to-end
-- Simple orchestrator routing
-- CLI for manual testing
+**Personal Orchestrator** is a multi-agent AI system with:
+
+- **Event-driven architecture** — Agents wake up instantly on events (no polling)
+- **Four Knowledge Domains** — People, Contacts, Org Knowledge, Projects
+- **WebSocket Pub/Sub** — Real-time communication between agents
+- **Flexible Database** — SQLite now, swap to Redis/Postgres later
+- **Claude API Integration** — LLM-powered entity extraction and reasoning
+- **Interactive CLI** — Manual testing and system inspection
 
 ## Tech Stack
 
 - Python 3.10+
 - FastAPI (WebSocket server)
-- SQLite
+- SQLite (database)
 - Anthropic SDK (Claude API)
-- asyncio
+- asyncio (async runtime)
 
-## Quick Start
+## Get Started
 
 ```bash
-pip install -r requirements.txt
-python main.py
+export ANTHROPIC_API_KEY=sk-ant-YOUR_KEY
+source venv/bin/activate
+python3 main.py
 ```
 
-Then in the CLI:
-```
-> create contact John email:john@example.com github:johndoe
-> show audit log
-> show contacts
-```
+See **[Quick Start Guide](docs/QUICKSTART.md)** for detailed setup instructions.
