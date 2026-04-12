@@ -34,6 +34,12 @@ DATABASE_CONFIG = {
     "path": str(DATABASE_PATH),
 }
 
+AGENT_MODELS = {
+    "contacts_agent": "claude-haiku-4-5-20251001",
+    "orchestrator": "claude-haiku-4-5-20251001",
+    "ingestion_agent": "claude-haiku-4-5-20251001",
+}
+
 # Create shared Claude client
 claude_client = Anthropic(api_key=ANTHROPIC_API_KEY)
 
