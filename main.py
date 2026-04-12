@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Optional
 import uvicorn
 
+import json
 from config.settings import PUBSUB_HOST, PUBSUB_PORT, AGENT_REGISTRY, DATABASE_CONFIG, get_claude_client
 from database.sqlite_impl import SQLiteDatabase
 from pubsub.server import PubSubServer
@@ -28,6 +29,7 @@ class OrchestratorCLI:
         self.pubsub_server = None
         self.agents = {}
         self.running = False
+        self.claude_client = get_claude_client()
 
     async def initialize(self):
         """Initialize database and Pub/Sub server"""
@@ -132,7 +134,7 @@ class OrchestratorCLI:
                 print(f"Error: {e}")
 
     async def handle_command(self, command: str):
-        """Handle CLI commands"""
+        """Handle CLI commands - supports both strict syntax and natural language"""
         command = command.strip()
         if not command:
             return
@@ -140,6 +142,7 @@ class OrchestratorCLI:
         parts = command.split()
         cmd = parts[0].lower()
 
+        # Check for explicit commands first
         if cmd == "help":
             self.print_help()
         elif cmd == "create" and len(parts) > 1:
@@ -152,7 +155,8 @@ class OrchestratorCLI:
             self.running = False
             print("Shutting down...")
         else:
-            print(f"Unknown command: {cmd}. Type 'help' for available commands.")
+            # Try natural language parsing with Claude
+            await self._parse_natural_language(command)
 
     def print_help(self):
         """Print available commands"""
@@ -181,7 +185,108 @@ Available commands:
 
   exit/quit
     Shutdown the system
+
+Or just chat naturally! Examples:
+  "create new contact Sujeet, product manager, email: sujeet@company.com"
+  "add Alice to contacts, github: alice-dev"
+  "who are my contacts?"
         """)
+
+    async def _parse_natural_language(self, text: str):
+        """Parse natural language input using Claude and execute appropriate action"""
+        try:
+            # Use Claude to understand intent and extract entities
+            response = self.claude_client.messages.create(
+                model="claude-haiku-4-5-20251001",
+                max_tokens=512,
+                system="""You are a CLI command parser. Parse the user's natural language input and
+convert it to a structured command. Return ONLY valid JSON (no markdown, no explanation).
+
+For contact creation, return:
+{"action": "create_contact", "name": "...", "email": "...", "github": "...", "jira_id": "..."}
+
+For queries, return:
+{"action": "show", "target": "contacts|tasks|agents|audit"}
+
+For unknown intent:
+{"action": "unknown", "reason": "..."}
+
+Only return valid JSON.""",
+                messages=[{"role": "user", "content": text}]
+            )
+
+            # Parse Claude's response
+            response_text = response.content[0].text.strip()
+
+            # Try to extract JSON from response
+            if response_text.startswith("{"):
+                parsed = json.loads(response_text)
+            else:
+                # Try to find JSON in the response
+                start = response_text.find("{")
+                end = response_text.rfind("}") + 1
+                if start >= 0 and end > start:
+                    parsed = json.loads(response_text[start:end])
+                else:
+                    parsed = {"action": "unknown", "reason": "Could not parse response"}
+
+            # Route to appropriate handler
+            action = parsed.get("action", "unknown")
+
+            if action == "create_contact":
+                # Convert to contact creation
+                await self._create_contact_from_nl(parsed)
+            elif action == "show":
+                # Convert to show command
+                target = parsed.get("target", "contacts")
+                await self.cmd_show([target])
+            else:
+                print(f"❌ Couldn't understand that. Type 'help' for available commands.")
+
+        except json.JSONDecodeError as e:
+            print(f"❌ Error parsing command: {e}")
+        except Exception as e:
+            print(f"❌ Error: {e}")
+
+    async def _create_contact_from_nl(self, parsed: dict):
+        """Create contact from natural language parsed data"""
+        name = parsed.get("name")
+        if not name:
+            print("❌ Need at least a name. Example: 'create contact John email:john@example.com'")
+            return
+
+        payload = {"name": name}
+
+        # Add optional fields if provided
+        if parsed.get("email"):
+            payload["email"] = parsed["email"]
+        if parsed.get("github"):
+            payload["github"] = parsed["github"]
+        if parsed.get("jira_id"):
+            payload["jira_id"] = parsed["jira_id"]
+        if parsed.get("role"):
+            payload["notes"] = f"Role: {parsed['role']}"
+        if parsed.get("project"):
+            if "notes" in payload:
+                payload["notes"] += f" | Project: {parsed['project']}"
+            else:
+                payload["notes"] = f"Project: {parsed['project']}"
+
+        # Create task for contacts agent
+        task_id = str(uuid.uuid4())
+        await self.db.create_task(task_id, None, "contacts", payload)
+
+        # Publish task_assigned event
+        await self.pubsub_server.broadcast("task_assigned", {
+            "task_id": task_id,
+            "agent_type": "contacts"
+        })
+
+        print(f"✓ Contact creation task created: {task_id}")
+        print(f"  Name: {name}")
+        for key, value in payload.items():
+            if key != "name":
+                print(f"  {key}: {value}")
 
     async def cmd_create(self, args):
         """Handle 'create' command"""
